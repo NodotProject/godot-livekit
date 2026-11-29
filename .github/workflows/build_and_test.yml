@@ -12,7 +12,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest
+          # Pinned, since the library needs the glibc version it was built with or newer.
+          - os: ubuntu-24.04
             os-name: Linux
             platform: linux
           - os: windows-2025

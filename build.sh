@@ -30,6 +30,8 @@ PROTOC_SHA256_MACOS="c06b6c5527c9b11a30a9c103400ee59eb6882f1766ea786fe4bdbb7f55e
 MIN_ANDROID_NDK_MAJOR=27
 # Godot 4.5's iOS export templates need iOS 14.
 IOS_MIN_VERSION="14.0"
+# LiveKit's macOS libraries and frametap need macOS 12.3.
+MACOS_MIN_VERSION="12.3"
 IOS_SIMULATOR=false
 GODOT_CPP_VERSION="godot-4.5-stable"
 FRAMETAP_VERSION="0.1.3"
@@ -102,7 +104,7 @@ setup_macos() {
             exit 1
             ;;
     esac
-    SCONS_FLAGS="platform=macos arch=${ARCH}"
+    SCONS_FLAGS="platform=macos arch=${ARCH} macos_min_version=${MACOS_MIN_VERSION}"
     local sdk_arch="arm64"
     [ "$ARCH" = "x86_64" ] && sdk_arch="x64"
     LIVEKIT_ARCHIVE="livekit-sdk-macos-${sdk_arch}-${LIVEKIT_VERSION}.tar.gz"
@@ -208,6 +210,9 @@ fetch_godotcpp() {
     fi
     if [ "$PLATFORM" == "web" ]; then
         gcpp_flags="$gcpp_flags threads=no"
+    fi
+    if [ "$PLATFORM" == "macos" ]; then
+        gcpp_flags="$gcpp_flags macos_deployment_target=${MACOS_MIN_VERSION}"
     fi
     if [ "$PLATFORM" == "ios" ]; then
         gcpp_flags="$gcpp_flags ios_min_version=${IOS_MIN_VERSION}"
