@@ -30,8 +30,8 @@ is_ios = platform == 'ios'
 ios_simulator = is_ios and ARGUMENTS.get('ios_simulator', 'no').lower() in ['yes', 'true', '1']
 # Godot 4.5's iOS export templates need iOS 14.
 ios_min_version = ARGUMENTS.get('ios_min_version', '14.0')
-# LiveKit's macOS libraries and frametap need macOS 12.3. Without a target, the library would need
-# the macOS version it was built on.
+# LiveKit's macOS libraries and frametap need macOS 12.3 or later. Without a target, the library
+# would need the macOS version it was built on.
 macos_min_version = ARGUMENTS.get('macos_min_version', '12.3')
 
 # Device and simulator builds of the SDK can't share a directory.

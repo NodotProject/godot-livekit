@@ -30,7 +30,7 @@ PROTOC_SHA256_MACOS="c06b6c5527c9b11a30a9c103400ee59eb6882f1766ea786fe4bdbb7f55e
 MIN_ANDROID_NDK_MAJOR=27
 # Godot 4.5's iOS export templates need iOS 14.
 IOS_MIN_VERSION="14.0"
-# LiveKit's macOS libraries and frametap need macOS 12.3.
+# LiveKit's macOS libraries and frametap need macOS 12.3 or later.
 MACOS_MIN_VERSION="12.3"
 IOS_SIMULATOR=false
 GODOT_CPP_VERSION="godot-4.5-stable"
@@ -156,49 +156,27 @@ setup_web() {
 
 # --- Build Functions ---
 
-# Function to check if godot-cpp cache is valid
-check_godotcpp_cache() {
-    echo -e "${YELLOW}Checking godot-cpp cache...${NC}"
-
-    if [ ! -d "godot-cpp/bin" ] || [ ! -d "godot-cpp/include" ] || [ ! -d "godot-cpp/gen" ]; then
-        echo -e "${RED}Cache miss: godot-cpp prebuilt not found${NC}"
-        return 1
-    fi
-
-    # A build for another architecture or target doesn't have the library this build links.
-    local gcpp_lib="godot-cpp/bin/*godot-cpp.${PLATFORM}.${BUILD_TARGET}*.${ARCH}.*"
-    if [ "$PLATFORM" == "ios" ]; then
-        # The device library's name is the simulator library's, minus .simulator.
-        gcpp_lib="godot-cpp/bin/libgodot-cpp.ios.${BUILD_TARGET}.${ARCH}$([ "$IOS_SIMULATOR" = true ] && echo .simulator).a"
-    fi
-    if [ -n "$ARCH" ] && ! ls $gcpp_lib &> /dev/null; then
-        echo -e "${RED}Cache miss: godot-cpp not built for ${PLATFORM} ${ARCH} (${BUILD_TARGET})${NC}"
-        return 1
-    fi
-
-    # Verify version matches
-    if [ -f "godot-cpp/.version" ] && [ "$(cat godot-cpp/.version)" = "$GODOT_CPP_VERSION" ]; then
-        echo -e "${GREEN}godot-cpp cache is valid!${NC}"
-        return 0
-    fi
-
-    echo -e "${RED}Cache miss: godot-cpp version mismatch${NC}"
-    return 1
-}
-
 # Function to build godot-cpp from source.
 # (Previously fetched a prebuilt from NodotProject/godot-cpp-builds, but the
 # godot-4.5-stable release asset was re-uploaded 2026-05-28 with an empty bin/
 # directory — no static libraries — which broke every fresh build. Building
 # from the official godotengine/godot-cpp tag is deterministic; CI caches the
 # result so the cost is paid once per platform.)
-fetch_godotcpp() {
+build_godotcpp() {
     echo -e "${YELLOW}Building godot-cpp from source (${GODOT_CPP_VERSION}, target=${BUILD_TARGET})...${NC}"
 
     # Each platform's library has its own name, so builds for several platforms can share a clone. But
     # the generated bindings depend on pointer size, so web (32-bit) builds can't share with the others.
+    local other_pointer_size=false
+    if [ -d godot-cpp/bin ]; then
+        if [ "$PLATFORM" == "web" ]; then
+            ls godot-cpp/bin | grep -qv '\.web\.' && other_pointer_size=true
+        else
+            ls godot-cpp/bin | grep -q '\.web\.' && other_pointer_size=true
+        fi
+    fi
     if [ ! -f godot-cpp/.version ] || [ "$(cat godot-cpp/.version)" != "$GODOT_CPP_VERSION" ] \
-        || [ "$PLATFORM" == "web" ] || ls godot-cpp/bin/*.web.* &> /dev/null; then
+        || [ "$other_pointer_size" = true ]; then
         rm -rf godot-cpp
         git clone --depth 1 --branch "${GODOT_CPP_VERSION}" \
             https://github.com/godotengine/godot-cpp.git godot-cpp
@@ -764,11 +742,9 @@ main() {
         fetch_livekit
     fi
 
-    if ! check_godotcpp_cache; then
-        fetch_godotcpp
-    else
-        echo -e "${GREEN}Using cached godot-cpp prebuilt${NC}"
-    fi
+    # Even with an existing build, since SCons only rebuilds what a change of version or settings
+    # (e.g. the macOS deployment target) affects.
+    build_godotcpp
     
     echo ""
     build_main_project
