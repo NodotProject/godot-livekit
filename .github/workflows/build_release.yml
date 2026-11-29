@@ -42,6 +42,10 @@ jobs:
             platform: android
             arch: arm64
           - os: ubuntu-latest
+            os-name: Android (x86_64)
+            platform: android
+            arch: x86_64
+          - os: ubuntu-latest
             os-name: Web
             platform: web
           - os: macos-latest
