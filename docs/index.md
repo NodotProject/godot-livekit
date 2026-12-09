@@ -1,5 +1,7 @@
 # Godot LiveKit
 
+[![Discord](https://img.shields.io/discord/1089846386566111322?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/3bRsXswsfv)
+
 Welcome to the official documentation for the **Godot LiveKit** plugin!
 
 This GDExtension provides real-time audio, video, and data functionality in Godot 4.5 using the LiveKit WebRTC SDK.
