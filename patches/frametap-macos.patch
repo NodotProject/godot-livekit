@@ -1,5 +1,5 @@
 diff --git a/src/platform/macos/macos_backend.mm b/src/platform/macos/macos_backend.mm
-index 5256f68..5f11bb4 100644
+index 5256f68..815fad7 100644
 --- a/src/platform/macos/macos_backend.mm
 +++ b/src/platform/macos/macos_backend.mm
 @@ -26,3 +26,4 @@ class MacOSBackend;
@@ -8,7 +8,37 @@ index 5256f68..5f11bb4 100644
 +@property(nonatomic, assign) frametap::internal::MacOSBackend *backend;
 +@property(nonatomic, assign) BOOL started;
  @end
-@@ -100,8 +101,13 @@ public:
+@@ -92,5 +93,23 @@ public:
+       return;
+-    if (!setup_stream())
+-      return;
+-    start_stream();
++    // Content discovery can take seconds on a cold system. Each request
++    // owns its own delegate, so a stopped session cannot start a later one.
++    FTStreamOutput *output = [[FTStreamOutput alloc] init];
++    output.backend = this;
++    output_delegate_ = output;
++    [SCShareableContent
++        getShareableContentExcludingDesktopWindows:NO
++                               onScreenWindowsOnly:YES
++                                 completionHandler:^(SCShareableContent *content,
++                                                     NSError *error) {
++      @synchronized(output) {
++        auto *backend = output.backend;
++        if (!backend)
++          return;
++        if (error || !content || !backend->setup_stream(content)) {
++          NSLog(@"FrameTap: cannot set up capture: %@", error);
++          return;
++        }
++        backend->start_stream();
++      }
++    }];
+   }
+@@ -98,10 +117,15 @@ public:
+   void stop() override {
+-    if (!stream_)
++    if (!output_delegate_)
        return;
 -    should_stop_ = true;
 -    dispatch_semaphore_t finished = dispatch_semaphore_create(0);
@@ -28,13 +58,46 @@ index 5256f68..5f11bb4 100644
 +    if (started)
 +      stop_stream(stream_, output);
      stream_ = nil;
-@@ -136,5 +142,2 @@ public:
+@@ -136,5 +160,2 @@ public:
 
 -    if (should_stop_)
 -      return;
 -
      CVPixelBufferRef pixelBuffer =
-@@ -278,10 +281,28 @@ private:
+@@ -201,25 +222,3 @@ private:
+
+-  bool setup_stream() {
+-    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+-    __block bool ok = true;
+-    __block SCShareableContent *content = nil;
+-
+-    [SCShareableContent
+-        getShareableContentExcludingDesktopWindows:NO
+-                               onScreenWindowsOnly:YES
+-                                 completionHandler:^(
+-                                     SCShareableContent *c, NSError *err) {
+-                                   if (err) {
+-                                     ok = false;
+-                                   } else {
+-                                     content = c;
+-                                   }
+-                                   dispatch_semaphore_signal(ready);
+-                                 }];
+-    dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
+-    if (!ok || !content)
+-      throw CaptureError(
+-          "Screen recording permission denied. Go to System Settings > "
+-          "Privacy & Security > Screen Recording and enable your application.");
+-
++  bool setup_stream(SCShareableContent *content) {
+     // Find the target display
+@@ -266,5 +265,2 @@ private:
+
+-    output_delegate_ = [[FTStreamOutput alloc] init];
+-    output_delegate_.backend = this;
+-
+     NSError *err = nil;
+@@ -278,10 +274,28 @@ private:
 
 +  static void stop_stream(SCStream *stream, FTStreamOutput *output) {
 +    [stream stopCaptureWithCompletionHandler:^(NSError *_Nullable) {
@@ -68,11 +131,11 @@ index 5256f68..5f11bb4 100644
      }];
 -    dispatch_semaphore_wait(started, DISPATCH_TIME_FOREVER);
    }
-@@ -324,3 +345,2 @@ private:
+@@ -324,3 +338,2 @@ private:
    FTStreamOutput *output_delegate_ = nil;
 -  bool should_stop_ = false;
    CMTime last_pts_ = kCMTimeZero;
-@@ -511,3 +531,6 @@ PermissionCheck check_platform_permissions() {
+@@ -511,3 +524,6 @@ PermissionCheck check_platform_permissions() {
    CFRetain(sampleBuffer);
 -  self.backend->on_sample_buffer(sampleBuffer);
 +  @synchronized(self) {

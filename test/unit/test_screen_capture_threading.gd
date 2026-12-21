@@ -72,3 +72,25 @@ func test_screen_capture_poll_after_close():
 	var result = capture.poll()
 	assert_false(result,
 		"poll() after close should return false without crash")
+
+
+func test_macos_capture_delivers_a_frame_after_rapid_restart():
+	if OS.get_name() != "macOS":
+		pending("ScreenCaptureKit is macOS-only")
+		return
+	if LiveKitScreenCapture.check_permissions().get("status", 2) == LiveKitScreenCapture.PERMISSION_ERROR:
+		pending("No display available — skipping")
+		return
+	var capture := LiveKitScreenCapture.create()
+	assert_not_null(capture)
+	if capture == null:
+		return
+	capture.set_auto_poll(false)
+	capture.start()
+	capture.stop()
+	capture.start()
+	var deadline := Time.get_ticks_msec() + 15000
+	while Time.get_ticks_msec() < deadline and not capture.poll():
+		await get_tree().create_timer(0.05).timeout
+	assert_not_null(capture.get_image(), "Restarted capture should deliver a frame")
+	capture.close()
