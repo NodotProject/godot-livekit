@@ -303,6 +303,9 @@ build_livekit_sdk() {
             -DCMAKE_TOOLCHAIN_FILE="${ndk_root}/build/cmake/android.toolchain.cmake"
             -DANDROID_ABI="$android_abi"
             -DANDROID_PLATFORM=android-24
+            # 16 KB pages (Android 15+, required on Google Play).
+            -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
+            -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384
             -DANDROID_STL=c++_shared
         )
     else
@@ -322,6 +325,12 @@ build_livekit_sdk() {
         )
         # Cargo builds the FFI, and Rust takes the minimum iOS version from the environment.
         export IPHONEOS_DEPLOYMENT_TARGET="$IOS_MIN_VERSION"
+    fi
+
+    if [ "$PLATFORM" == "android" ]; then
+        # Cargo links the FFI library: 16 KB pages there too.
+        local rust_env="CARGO_TARGET_$(echo "$rust_target" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"
+        export "$rust_env=-C link-arg=-Wl,-z,max-page-size=16384"
     fi
 
     rm -rf "${LIVEKIT_SDK_DIR}" "$work_dir"
@@ -607,6 +616,32 @@ install_dependencies() {
     echo -e "${GREEN}All required dependencies are available${NC}"
 }
 
+# Fails unless every LOAD segment of the given libraries is aligned to at least 16 KB: Android 15+
+# devices with 16 KB pages warn about (and Google Play refuses) apps whose libraries are not.
+check_android_page_size() {
+    local ndk_root="${ANDROID_NDK_ROOT:-$ANDROID_NDK_HOME}"
+    local readelf
+    readelf=$(ls "$ndk_root"/toolchains/llvm/prebuilt/*/bin/llvm-readelf 2>/dev/null | head -n 1)
+    if [ -z "$readelf" ]; then
+        echo -e "${RED}llvm-readelf not found in the NDK: cannot check 16 KB page alignment${NC}"
+        exit 1
+    fi
+    local lib align bad=false
+    for lib in "$@"; do
+        for align in $("$readelf" -lW "$lib" | awk '$1 == "LOAD" { print $NF }'); do
+            if [ $((align)) -lt 16384 ]; then
+                echo -e "${RED}$(basename "$lib"): LOAD segments aligned to ${align}, not 16 KB${NC}"
+                bad=true
+                break
+            fi
+        done
+    done
+    if [ "$bad" = true ]; then
+        exit 1
+    fi
+    echo -e "${GREEN}Android libraries are aligned to 16 KB pages${NC}"
+}
+
 # Function to build the main project
 build_main_project() {
     echo -e "${YELLOW}Building main project (${BUILD_TARGET})...${NC}"
@@ -621,6 +656,7 @@ build_main_project() {
         cp ${LIVEKIT_SDK_DIR}/lib/*.so "$dep_dir/" || true
         # The editor adds it to Android exports (src/livekit_editor_plugin.cpp). It's the same for every ABI.
         cp "${LIVEKIT_SDK_DIR}/java/libwebrtc.jar" addons/godot-livekit/bin/
+        check_android_page_size "addons/godot-livekit/bin/libgodot-livekit.android.${ARCH}.so" "$dep_dir"/*.so
     elif [ "$PLATFORM" == "web" ]; then
         # livekit-client is embedded in the wasm, so its license ships alongside it.
         cp livekit-js/LICENSE addons/godot-livekit/bin/livekit-client-LICENSE.txt
@@ -698,7 +734,8 @@ livekit_version_key() {
         echo "${LIVEKIT_VERSION}-${ARCH}"
     elif [ "$BUILD_LIVEKIT_SDK" = true ]; then
         # A changed patch needs a rebuild.
-        echo "${LIVEKIT_VERSION}-${PLATFORM}-${ARCH}$([ "$IOS_SIMULATOR" = true ] && echo -simulator)-$(git hash-object "$LIVEKIT_MOBILE_PATCH" | cut -c1-12)"
+        # -16k: Android SDK builds from before 16 KB page alignment need a rebuild too.
+        echo "${LIVEKIT_VERSION}-${PLATFORM}-${ARCH}$([ "$IOS_SIMULATOR" = true ] && echo -simulator)$([ "$PLATFORM" == "android" ] && echo -16k)-$(git hash-object "$LIVEKIT_MOBILE_PATCH" | cut -c1-12)"
     else
         echo "$LIVEKIT_VERSION"
     fi

@@ -121,6 +121,8 @@ if is_android:
         env.Append(CCFLAGS=['-march=armv8-a'])
     env.Append(CXXFLAGS=['-std=c++20'])
     env.Append(LINKFLAGS=[f'--target={android_target}', f'--sysroot={ndk_sysroot}'])
+    # 16 KB pages (Android 15+, required on Google Play): align LOAD segments to 16 KB.
+    env.Append(LINKFLAGS=['-Wl,-z,max-page-size=16384'])
     env.Append(CPPDEFINES=['ANDROID_ENABLED', 'UNIX_ENABLED'])
 elif is_ios:
     min_version_flag = (f'-mios-simulator-version-min={ios_min_version}' if ios_simulator
