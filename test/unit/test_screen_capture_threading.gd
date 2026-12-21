@@ -19,18 +19,13 @@ func test_screen_capture_rapid_start_stop():
 	if capture == null:
 		pending("create() returned null — capture not available")
 		return
-	# Keep the stress burst back-to-back, but measure each blocking call
-	# pair separately. Five native OS capture sessions have cumulative cost.
-	var timings: Array[int] = []
+	var before := Time.get_ticks_msec()
 	for i in range(5):
-		var before := Time.get_ticks_msec()
 		capture.start()
 		capture.stop()
-		timings.append(Time.get_ticks_msec() - before)
-	gut.p("Five start/stop cycles: %s ms, total %d ms" % [timings, timings.reduce(func(a, b): return a + b)])
-	for elapsed in timings:
-		assert_lt(elapsed, FRAME_BUDGET_MS,
-			"A start/stop cycle should not block (took %d ms)" % elapsed)
+	var elapsed := Time.get_ticks_msec() - before
+	assert_lt(elapsed, FRAME_BUDGET_MS,
+		"Rapid start/stop should not crash (took %d ms)" % elapsed)
 	capture.close()
 
 
