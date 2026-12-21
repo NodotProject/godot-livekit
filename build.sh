@@ -374,15 +374,6 @@ build_livekit_sdk() {
     echo -e "${GREEN}LiveKit SDK built successfully!${NC}"
 }
 
-extract_zip() {
-    if [ "$PLATFORM" = windows ]; then
-        # Git Bash may lack unzip. CI already sets up Python for SCons.
-        python -m zipfile -e "$1" "$2"
-    else
-        unzip -q "$1" -d "$2"
-    fi
-}
-
 # Function to download livekit-client, which the web build embeds
 fetch_livekit_js() {
     if [ -f "livekit-js/.version" ] && [ "$(cat livekit-js/.version)" = "$LIVEKIT_JS_VERSION" ] && [ -f "livekit-js/livekit-client.e2ee.worker.js" ]; then
