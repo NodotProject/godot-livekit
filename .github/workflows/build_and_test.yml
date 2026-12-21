@@ -90,8 +90,10 @@ jobs:
           wget https://github.com/godotengine/godot/releases/download/4.5-stable/Godot_v4.5-stable_macos.universal.zip
           unzip Godot_v4.5-stable_macos.universal.zip
           xattr -cr Godot.app
-          codesign --force --deep --sign - Godot.app
-          mv Godot.app/Contents/MacOS/Godot godot
+          # The universal editor defaults to arm64 on Apple Silicon, even
+          # when this job built only the x86_64 extension.
+          lipo Godot.app/Contents/MacOS/Godot -thin "${{ matrix.arch }}" -output godot
+          codesign --force --sign - godot
         fi
         chmod +x godot
 
