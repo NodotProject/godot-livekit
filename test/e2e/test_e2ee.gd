@@ -20,6 +20,8 @@ func test_encrypted_media_and_data_reach_room_with_same_key():
 	var video := _publish_red_video()
 	_room.get_local_participant().publish_data("secret".to_utf8_buffer(), true)
 	var frames := await _count_red_frames(video, 10, 15.0)
+	if frames < 10:
+		await _dump_video_start_stats(video)
 
 	var manager: LiveKitE2eeManager = _room.get_e2ee_manager()
 	assert_eq(
@@ -323,8 +325,8 @@ func _assert_recovers_from_wrong_key(shared: bool) -> void:
 func _skip_if_encrypted_video_may_not_start() -> bool:
 	if _skip_if_no_server():
 		return true
-	if OS.has_feature("android"):
-		pending("Encrypted video sometimes never starts on Android (NodotProject/godot-livekit#19)")
+	if OS.has_feature("android") and _get_env("LIVEKIT_ANDROID_E2EE_STRICT") != "1":
+		pending("Encrypted video sometimes never starts on Android (NodotProject/godot-livekit#19); set LIVEKIT_ANDROID_E2EE_STRICT=1 to run without skipping")
 		return true
 	return false
 
@@ -362,11 +364,13 @@ func _publish_red_video() -> Dictionary:
 	var source := LiveKitVideoSource.create(WIDTH, HEIGHT)
 	var image := Image.create_empty(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8)
 	image.fill(Color(1.0, 0.0, 0.0))
-	_room.get_local_participant().publish_track(LiveKitLocalVideoTrack.create("e2ee_video", source), {"source": LiveKitTrack.SOURCE_CAMERA})
-	var video := {"source": source, "image": image, "stream": null, "subscribed": false, "red_frames": 0}
+	var sender := LiveKitLocalVideoTrack.create("e2ee_video", source)
+	_room.get_local_participant().publish_track(sender, {"source": LiveKitTrack.SOURCE_CAMERA})
+	var video := {"source": source, "image": image, "stream": null, "subscribed": false, "red_frames": 0, "sender": sender, "receiver": null}
 	_room2.track_subscribed.connect(func(remote_track, _publication, _participant):
 		if remote_track.get_kind() == LiveKitTrack.KIND_VIDEO:
 			video.subscribed = true
+			video.receiver = remote_track
 			video.stream = LiveKitVideoStream.from_track(remote_track)
 			video.stream.frame_received.connect(func():
 				var texture: ImageTexture = video.stream.get_texture()
@@ -401,3 +405,29 @@ func _close(video: Dictionary) -> void:
 		video.stream.close()
 	# The frame_received handler captures video, so this breaks their cycle.
 	video.stream = null
+
+
+# Capture only the RTP counters relevant to #19. Do not log keys, tokens,
+# participant details, packet payloads, candidate addresses or other stats.
+# This is diagnostic only: a stalled first attempt still fails the test.
+func _dump_video_start_stats(video: Dictionary) -> void:
+	var collected := {}
+	for role in ["sender", "receiver"]:
+		var track: LiveKitTrack = video[role]
+		if track == null:
+			continue
+		track.stats_received.connect(func(stats):
+			var entries := []
+			for stat in stats:
+				if stat.get("kind") != "video" or stat.get("type") not in ["inbound_rtp", "outbound_rtp"]:
+					continue
+				var counters := {}
+				for key in ["type", "packets_received", "packets_lost", "frames_received", "frames_decoded", "key_frames_decoded", "decoder_implementation", "power_efficient_decoder", "frames_dropped", "frame_width", "frame_height", "pli_count", "fir_count", "packets_sent", "frames_encoded", "key_frames_encoded"]:
+					if stat.has(key):
+						counters[key] = stat[key]
+				entries.append(counters)
+			collected[role] = entries
+		, CONNECT_ONE_SHOT)
+		track.request_stats()
+	await _poll_both(func(): return collected.has("sender") and collected.has("receiver"), 2.0)
+	print("E2EE video-start diagnostics: subscribed=", video.subscribed, " RTP=", JSON.stringify(collected))

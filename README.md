@@ -165,7 +165,7 @@ If you have [GUT (Godot Unit Test)](https://github.com/bitwes/Gut) installed in 
 
 `./test_web.sh` runs the tests that apply to the web build in headless Chrome. It requires a web build, Godot's web export templates, and `google-chrome`.
 
-`./test_android.sh` runs the tests on a connected Android device or emulator. It requires an Android build for the device (`./build.sh android x86_64` for an x86_64 emulator), a build for the editor's platform (e.g. `./build.sh linux`), Godot's Android export templates, the Android SDK (`ANDROID_HOME`) and a JDK (`JAVA_HOME`).
+`./test_android.sh` runs the tests on a connected Android device or emulator. It requires an Android build for the device (`./build.sh android x86_64` for an x86_64 emulator), a build for the editor's platform (e.g. `./build.sh linux`), Godot's Android export templates, the Android SDK (`ANDROID_HOME`) and a JDK (`JAVA_HOME`). To reproduce the encrypted Android video-start stall in #19 without the current skip, run `RUN_E2E=1 LIVEKIT_E2E_URL=ws://10.0.2.2:7880 LIVEKIT_ANDROID_E2EE_STRICT=1 ./test_android.sh res://test/e2e/test_e2ee.gd` on an emulator with a local test LiveKit server. The first failing attempt remains a failure and logs the inbound/outbound video RTP counters for diagnosis.
 
 `./test_ios.sh` runs the tests in the iOS simulator. It requires a simulator build (`./build.sh ios --simulator`) and a macOS build, Xcode, Godot's iOS export templates, and an arm64 simulator build of Godot's library (see the script). `./test_ios.sh --build-for-device` instead checks that the project exports and builds for iOS devices.
 

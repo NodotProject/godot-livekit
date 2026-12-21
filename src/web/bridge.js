@@ -128,7 +128,7 @@
   const STATS_FIELDS = {
     'inbound-rtp':
       'ssrc:i kind:s transport_id:s codec_id:s packets_received:i packets_lost:i jitter:f track_identifier:s ' +
-      'frames_decoded:i frames_dropped:i frame_width:i frame_height:i frames_per_second:f bytes_received:i ' +
+      'frames_received:i frames_decoded:i key_frames_decoded:i decoder_implementation:s power_efficient_decoder:b frames_dropped:i frame_width:i frame_height:i frames_per_second:f bytes_received:i ' +
       'nack_count:i pli_count:i fir_count:i freeze_count:i total_freeze_duration:f audio_level:f ' +
       'total_audio_energy:f total_samples_duration:f concealed_samples:i jitter_buffer_delay:f',
     'outbound-rtp':
