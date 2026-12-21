@@ -101,3 +101,40 @@ func test_auto_poll_set_true_again():
 func test_room_is_ref_counted():
 	var room := LiveKitRoom.new()
 	assert_true(room is RefCounted, "LiveKitRoom should be RefCounted")
+
+
+# Issue #23: a timeout handler that starts another attempt must not have it
+# disconnected by the old timeout handler. A listening local socket does not
+# reply to the WebSocket handshake, so no remote server is needed.
+func test_connection_timeout_handler_can_start_another_attempt():
+	if OS.has_feature("web"):
+		pending("TCPServer is not available in a web export")
+		return
+	var endpoint := TCPServer.new()
+	var result := endpoint.listen(0, "127.0.0.1")
+	assert_eq(result, OK, "silent localhost listener is available")
+	if result != OK:
+		return
+	var url := "ws://127.0.0.1:%d" % endpoint.get_local_port()
+	# A syntactically valid but deliberately unsigned dummy token: nothing
+	# authenticates at the silent endpoint.
+	var token := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJkZXZrZXkiLCJzdWIiOiJ0ZXN0In0.c2ln"
+	var room := LiveKitRoom.new()
+	var failures := []
+	var on_failure := func(error):
+		failures.append(error)
+		if failures.size() == 1:
+			room.connect_to_room(url, token, {"connect_timeout": 0.3})
+	room.connection_failed.connect(on_failure)
+	room.connect_to_room(url, token, {"connect_timeout": 0.1})
+	var deadline := Time.get_ticks_msec() + 3000
+	while failures.size() < 2 and Time.get_ticks_msec() < deadline:
+		room.poll_events()
+		await wait_process_frames(1)
+	endpoint.stop()
+	room.connection_failed.disconnect(on_failure)
+	assert_eq(failures.size(), 2, "both connection attempts should finish")
+	if failures.size() == 2:
+		assert_true(str(failures[0]).begins_with("connection timed out"), "the first attempt timed out")
+		assert_true(str(failures[1]).begins_with("connection timed out"), "the replacement attempt timed out independently")
+	room.disconnect_from_room()

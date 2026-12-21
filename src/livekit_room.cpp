@@ -7,10 +7,12 @@
 #include "livekit_e2ee.h"
 #endif
 
-#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include <exception>
+#include <chrono>
+#include <algorithm>
+#include <cmath>
 #include <livekit/participant.h>
 #include <livekit/local_participant.h>
 #include <livekit/remote_participant.h>
@@ -141,22 +143,14 @@ LiveKitRoom::LiveKitRoom() {
 LiveKitRoom::~LiveKitRoom() {
     LiveKitPoller::instance().unregister_room(this);
 
-    // Tell any detached connect thread not to touch `this` after connect()
-    // returns (event_mutex_, pending_events_ will be destroyed).
+    // Prevent new callbacks and completions, including from detached SDK threads.
     alive_->store(false);
+    events_->invalidate(true);
 
     // Detach delegate early — this may unblock a pending connect() by
     // preventing the SDK from waiting on delegate callbacks.
     if (room) {
         room->setDelegate(nullptr);
-    }
-
-    // Discard pending events so any connect thread finishing now won't
-    // queue work on a dying object (the alive_ check prevents new pushes,
-    // but clear the queue for good measure).
-    {
-        std::lock_guard<std::mutex> lock(event_mutex_);
-        pending_events_.clear();
     }
 
     // Join disconnect first (it waits on the old connect thread internally).
@@ -175,6 +169,8 @@ LiveKitRoom::~LiveKitRoom() {
         entry.done = done_flag;
         entry.thread = std::thread([r = std::move(orphan_room), d = std::move(orphan_delegate), t = std::move(ct), done_flag]() mutable {
             if (t.joinable()) t.join();
+            r.reset();
+            d.reset();
             done_flag->store(true);
         });
         ZombieThreadPool::instance().add(std::move(entry));
@@ -192,6 +188,13 @@ bool LiveKitRoom::connect_to_room(const String &url, const String &token, const 
     livekit::RoomOptions room_options;
     room_options.auto_subscribe = options.get("auto_subscribe", true);
     room_options.dynacast = options.get("dynacast", false);
+    // The pinned SDK otherwise times each signaling connection attempt out at
+    // five seconds, independently of our public connect_timeout option. Let
+    // the configured overall deadline cover a cold signaling handshake too.
+    if (std::isfinite(connect_timeout_sec_) && connect_timeout_sec_ > 0.0) {
+        const double timeout_ms = std::max(1.0, std::min(connect_timeout_sec_ * 1000.0, 2147483647.0));
+        room_options.connect_timeout = std::chrono::milliseconds(static_cast<int64_t>(timeout_ms));
+    }
 
 #ifdef LIVEKIT_E2EE_SUPPORTED
     // Parse E2EE options
@@ -206,11 +209,9 @@ bool LiveKitRoom::connect_to_room(const String &url, const String &token, const 
 
     // --- Clean up previous connection state ---
 
-    // Discard pending events from any prior connection.
-    {
-        std::lock_guard<std::mutex> lock(event_mutex_);
-        pending_events_.clear();
-    }
+    // Reject both already queued and late events from any prior connection.
+    events_->invalidate();
+    connection_state = STATE_DISCONNECTED;
 
     // Clear participant state from the old connection.
     if (local_participant.is_valid()) {
@@ -247,7 +248,8 @@ bool LiveKitRoom::connect_to_room(const String &url, const String &token, const 
         if (old_ct.joinable()) {
             old_ct.join();
         }
-        // unique_ptrs destroyed at end of scope.
+        old_room.reset();
+        old_delegate.reset();
     });
 
     // --- Create a fresh native Room ---
@@ -259,16 +261,19 @@ bool LiveKitRoom::connect_to_room(const String &url, const String &token, const 
     // _finalize_connection will emit it after participant init.
     connecting_async_ = true;
     disconnected_emitted_ = false;
-    connect_start_ms_ = Time::get_singleton()->get_ticks_msec();
+    connect_start_ = std::chrono::steady_clock::now();
 
     std::string url_str(url.utf8().get_data());
     std::string token_str(token.utf8().get_data());
 
     // Run the blocking connect() on a background thread so the main
     // thread (and Godot's rendering/input loop) stays responsive.
-    auto alive = alive_;
+    auto events = events_;
+    const uint64_t generation = events->generation;
     livekit::Room *room_ptr = room.get();
-    connect_thread_.start([this, alive, room_ptr, url_str, token_str, room_options]() {
+    const auto start = connect_start_;
+    const auto timeout = connect_timeout_sec_;
+    connect_thread_.start([this, events, generation, room_ptr, url_str, token_str, room_options, start, timeout]() {
         bool success = false;
         try {
             success = room_ptr->connect(url_str, token_str, room_options);
@@ -277,14 +282,17 @@ bool LiveKitRoom::connect_to_room(const String &url, const String &token, const 
         } catch (...) {
             UtilityFunctions::push_error("LiveKitRoom::connect_to_room: connection failed with unknown error");
         }
-        // Guard: if the destructor timed out and detached us, `this` is
-        // destroyed — skip accessing event_mutex_ / pending_events_.
-        if (alive->load()) {
-            std::lock_guard<std::mutex> lock(event_mutex_);
-            pending_events_.push_back([this, success]() {
+        // The shared queue rejects completions from a disconnected, replaced
+        // or destroyed room without dereferencing a stale Godot object.
+        const bool expired = timeout > 0.0 &&
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() >= timeout;
+        events->push(generation, [this, success, expired]() {
+            if (expired) {
+                _fail_connection_timeout();
+            } else {
                 _finalize_connection(success);
-            });
-        }
+            }
+        });
     });
 
     return true; // "connection started" — result arrives via signals
@@ -304,12 +312,14 @@ void LiveKitRoom::_finalize_connection(bool success) {
     }
 
     if (success) {
-        connection_state = STATE_CONNECTED;
-
         // Initialize local participant
         if (auto lp = room->localParticipant().lock()) {
             local_participant.instantiate();
             local_participant->bind_participant(lp, lp->identity());
+        } else {
+            disconnect_from_room();
+            emit_signal("connection_failed", String("connection completed without a local participant"));
+            return;
         }
 
         // Initialize remote participants
@@ -335,54 +345,64 @@ void LiveKitRoom::_finalize_connection(bool success) {
         }
 #endif
 
+        // Only publish STATE_CONNECTED after the local participant and E2EE
+        // manager are usable. The SDK's initial state callback can arrive earlier.
+        connection_state = STATE_CONNECTED;
         emit_signal("connected");
     } else {
-        connection_state = STATE_DISCONNECTED;
+        disconnect_from_room();
         emit_signal("connection_failed", String("connect failed"));
     }
 }
 
 void LiveKitRoom::poll_events() {
-    // Check for connection timeout while connect() is still running.
-    if (connecting_async_.load() && connect_timeout_sec_ > 0.0) {
-        uint64_t now = Time::get_singleton()->get_ticks_msec();
-        double elapsed_sec = (now - connect_start_ms_) / 1000.0;
-        if (elapsed_sec >= connect_timeout_sec_) {
-            connecting_async_ = false;
-            connection_state = STATE_DISCONNECTED;
-            // Discard any pending events from the timed-out connection.
-            {
-                std::lock_guard<std::mutex> lock(event_mutex_);
-                pending_events_.clear();
-            }
-            emit_signal("connection_failed",
-                String("connection timed out after %s seconds")
-                    .replace("%s", String::num(connect_timeout_sec_, 1)));
-            // Swap to a fresh Room so the stuck connect() thread can't
-            // produce a ghost connection on the old native Room.
-            disconnect_from_room();
-            return;
-        }
-    }
-
+    // Signal handlers are allowed to release their last reference to the room.
+    Ref<LiveKitRoom> keep_alive(this);
+    // Drain queued completions before checking the running attempt's deadline.
+    // The background thread records whether its result arrived before the deadline;
+    // a delayed main-thread frame must not discard an on-time SDK connection.
     std::vector<std::function<void()>> events;
+    uint64_t generation;
     {
-        std::lock_guard<std::mutex> lock(event_mutex_);
-        events.swap(pending_events_);
+        std::lock_guard<std::mutex> lock(events_->mutex);
+        generation = events_->generation;
+        events.swap(events_->pending);
     }
     for (auto &fn : events) {
+        // Signal handlers may synchronously disconnect or start a replacement
+        // room; ignore the rest of the events from the invalidated generation.
+        if (generation != events_->generation) {
+            break;
+        }
         fn();
     }
+
+    if (connecting_async_.load() && connect_timeout_sec_ > 0.0) {
+        const double elapsed_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - connect_start_).count();
+        if (elapsed_sec >= connect_timeout_sec_) {
+            _fail_connection_timeout();
+        }
+    }
+}
+
+void LiveKitRoom::_fail_connection_timeout() {
+    if (!connecting_async_.load()) {
+        return;
+    }
+    const double timeout = connect_timeout_sec_;
+    // Disconnect first, so a connection_failed handler can safely begin
+    // another attempt without being disconnected by this handler.
+    disconnect_from_room();
+    emit_signal("connection_failed",
+        String("connection timed out after %s seconds")
+            .replace("%s", String::num(timeout, 1)));
 }
 
 void LiveKitRoom::disconnect_from_room() {
     connecting_async_ = false;
 
-    // Discard pending events from the old connection.
-    {
-        std::lock_guard<std::mutex> lock(event_mutex_);
-        pending_events_.clear();
-    }
+    // Discard pending events and reject late events from the old connection.
+    events_->invalidate();
 
     // Previous disconnect thread only touches its captured old_room /
     // old_delegate — never `this`.  Safe to detach if still running.
@@ -430,7 +450,8 @@ void LiveKitRoom::disconnect_from_room() {
         if (ct.joinable()) {
             ct.join();
         }
-        // unique_ptrs are destroyed automatically at end of scope.
+        old_room.reset();
+        old_delegate.reset();
     });
 }
 
@@ -520,8 +541,8 @@ Ref<LiveKitParticipant> LiveKitRoom::_find_or_create_participant_by_identity(con
 // call any Godot API (Object::call_deferred, Ref::instantiate, Dictionary
 // access, etc.) from these threads — doing so crashes the engine.
 //
-// Instead, each callback captures lightweight C++ data under the event
-// mutex and pushes a lambda.  poll_events() (called from GDScript's
+// Instead, each callback captures lightweight C++ data and pushes a
+// generation-scoped lambda.  poll_events() (called from GDScript's
 // _process on the main thread) drains the queue and safely creates
 // Godot wrappers / emits signals.
 
@@ -529,8 +550,7 @@ void LiveKitRoom::GodotRoomDelegate::onParticipantConnected(livekit::Room &r, co
     // The event only carries a raw pointer, which the main thread may see after the room has freed it.
     std::string identity(e.participant->identity());
     std::weak_ptr<livekit::Participant> rp = r.remoteParticipant(identity);
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, identity, rp]() {
+    events->push(generation, [room = room, identity, rp]() {
         Ref<LiveKitRemoteParticipant> p;
         p.instantiate();
         p->bind_participant(rp, identity);
@@ -544,8 +564,7 @@ void LiveKitRoom::GodotRoomDelegate::onParticipantConnected(livekit::Room &r, co
 
 void LiveKitRoom::GodotRoomDelegate::onParticipantDisconnected(livekit::Room &r, const livekit::ParticipantDisconnectedEvent &e) {
     std::string identity(e.participant->identity());
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, identity]() {
+    events->push(generation, [room = room, identity]() {
         String gd_identity = String(identity.c_str());
         Ref<LiveKitRemoteParticipant> p;
         {
@@ -563,17 +582,18 @@ void LiveKitRoom::GodotRoomDelegate::onParticipantDisconnected(livekit::Room &r,
 
 void LiveKitRoom::GodotRoomDelegate::onConnectionStateChanged(livekit::Room &r, const livekit::ConnectionStateChangedEvent &e) {
     auto state = e.state;
-    bool connecting = room->connecting_async_.load();
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, state, connecting]() {
+    events->push(generation, [room = room, state]() {
+        // Initial connection state is finalized only by the async completion.
+        if (room->connecting_async_.load()) {
+            return;
+        }
         if (state == livekit::ConnectionState::Connected) {
-            room->connection_state = STATE_CONNECTED;
-            if (!connecting) {
+            if (room->connection_state.exchange(STATE_CONNECTED) != STATE_CONNECTED) {
                 room->emit_signal("connected");
             }
         } else if (state == livekit::ConnectionState::Disconnected) {
             room->connection_state = STATE_DISCONNECTED;
-            if (!connecting && !room->disconnected_emitted_.exchange(true)) {
+            if (!room->disconnected_emitted_.exchange(true)) {
                 room->emit_signal("disconnected");
             }
         } else if (state == livekit::ConnectionState::Reconnecting) {
@@ -585,8 +605,10 @@ void LiveKitRoom::GodotRoomDelegate::onConnectionStateChanged(livekit::Room &r, 
 void LiveKitRoom::GodotRoomDelegate::onDisconnected(livekit::Room &r, const livekit::DisconnectedEvent &e) {
     // onConnectionStateChanged(Disconnected) may also fire for the same
     // event — use disconnected_emitted_ to prevent a double signal.
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this]() {
+    events->push(generation, [room = room]() {
+        if (room->connecting_async_.load()) {
+            return;
+        }
         room->connection_state = STATE_DISCONNECTED;
         if (!room->disconnected_emitted_.exchange(true)) {
             room->emit_signal("disconnected");
@@ -595,10 +617,11 @@ void LiveKitRoom::GodotRoomDelegate::onDisconnected(livekit::Room &r, const live
 }
 
 void LiveKitRoom::GodotRoomDelegate::onReconnecting(livekit::Room &r, const livekit::ReconnectingEvent &e) {
-    bool auto_reconnect = room->auto_reconnect_;
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, auto_reconnect]() {
-        if (!auto_reconnect) {
+    events->push(generation, [room = room]() {
+        if (room->connecting_async_.load()) {
+            return;
+        }
+        if (!room->auto_reconnect_.load()) {
             room->connection_state = STATE_DISCONNECTED;
             room->emit_signal("disconnected");
             return;
@@ -609,10 +632,11 @@ void LiveKitRoom::GodotRoomDelegate::onReconnecting(livekit::Room &r, const live
 }
 
 void LiveKitRoom::GodotRoomDelegate::onReconnected(livekit::Room &r, const livekit::ReconnectedEvent &e) {
-    bool auto_reconnect = room->auto_reconnect_;
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, auto_reconnect]() {
-        if (!auto_reconnect) {
+    events->push(generation, [room = room]() {
+        if (room->connecting_async_.load()) {
+            return;
+        }
+        if (!room->auto_reconnect_.load()) {
             return;
         }
         room->connection_state = STATE_CONNECTED;
@@ -623,8 +647,7 @@ void LiveKitRoom::GodotRoomDelegate::onReconnected(livekit::Room &r, const livek
 void LiveKitRoom::GodotRoomDelegate::onRoomMetadataChanged(livekit::Room &r, const livekit::RoomMetadataChangedEvent &e) {
     std::string old_meta(e.old_metadata);
     std::string new_meta(e.new_metadata);
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, old_meta, new_meta]() {
+    events->push(generation, [room = room, old_meta, new_meta]() {
         room->emit_signal("room_metadata_changed",
                 String(old_meta.c_str()), String(new_meta.c_str()));
     });
@@ -633,8 +656,7 @@ void LiveKitRoom::GodotRoomDelegate::onRoomMetadataChanged(livekit::Room &r, con
 void LiveKitRoom::GodotRoomDelegate::onConnectionQualityChanged(livekit::Room &r, const livekit::ConnectionQualityChangedEvent &e) {
     std::string identity(e.participant ? e.participant->identity() : "");
     int quality = (int)e.quality;
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, identity, quality]() {
+    events->push(generation, [room = room, identity, quality]() {
         Ref<LiveKitParticipant> p = room->_find_or_create_participant_by_identity(identity);
         if (p.is_valid()) {
             room->emit_signal("connection_quality_changed", p, quality);
@@ -646,8 +668,7 @@ void LiveKitRoom::GodotRoomDelegate::onParticipantMetadataChanged(livekit::Room 
     std::string identity(e.participant ? e.participant->identity() : "");
     std::string old_meta(e.old_metadata);
     std::string new_meta(e.new_metadata);
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, identity, old_meta, new_meta]() {
+    events->push(generation, [room = room, identity, old_meta, new_meta]() {
         Ref<LiveKitParticipant> p = room->_find_or_create_participant_by_identity(identity);
         if (p.is_valid()) {
             room->emit_signal("participant_metadata_changed", p,
@@ -660,8 +681,7 @@ void LiveKitRoom::GodotRoomDelegate::onParticipantNameChanged(livekit::Room &r, 
     std::string identity(e.participant ? e.participant->identity() : "");
     std::string old_name(e.old_name);
     std::string new_name(e.new_name);
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, identity, old_name, new_name]() {
+    events->push(generation, [room = room, identity, old_name, new_name]() {
         Ref<LiveKitParticipant> p = room->_find_or_create_participant_by_identity(identity);
         if (p.is_valid()) {
             room->emit_signal("participant_name_changed", p,
@@ -676,8 +696,7 @@ void LiveKitRoom::GodotRoomDelegate::onParticipantAttributesChanged(livekit::Roo
     for (const auto &attr : e.changed_attributes) {
         attrs.emplace_back(attr.key, attr.value);
     }
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, identity, attrs]() {
+    events->push(generation, [room = room, identity, attrs]() {
         Ref<LiveKitParticipant> p = room->_find_or_create_participant_by_identity(identity);
         if (p.is_valid()) {
             Dictionary changed;
@@ -694,8 +713,7 @@ void LiveKitRoom::GodotRoomDelegate::onParticipantAttributesChanged(livekit::Roo
 void LiveKitRoom::GodotRoomDelegate::onTrackPublished(livekit::Room &r, const livekit::TrackPublishedEvent &e) {
     auto pub_sp = e.publication;
     std::string identity(e.participant ? e.participant->identity() : "");
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, pub_sp, identity]() {
+    events->push(generation, [room = room, pub_sp, identity]() {
         Ref<LiveKitRemoteTrackPublication> pub;
         pub.instantiate();
         pub->bind_publication(pub_sp);
@@ -707,8 +725,7 @@ void LiveKitRoom::GodotRoomDelegate::onTrackPublished(livekit::Room &r, const li
 void LiveKitRoom::GodotRoomDelegate::onTrackUnpublished(livekit::Room &r, const livekit::TrackUnpublishedEvent &e) {
     auto pub_sp = e.publication;
     std::string identity(e.participant ? e.participant->identity() : "");
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, pub_sp, identity]() {
+    events->push(generation, [room = room, pub_sp, identity]() {
         Ref<LiveKitRemoteTrackPublication> pub;
         pub.instantiate();
         pub->bind_publication(pub_sp);
@@ -721,8 +738,7 @@ void LiveKitRoom::GodotRoomDelegate::onTrackSubscribed(livekit::Room &r, const l
     auto track_sp = e.track;
     auto pub_sp = e.publication;
     std::string identity(e.participant ? e.participant->identity() : "");
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, track_sp, pub_sp, identity]() {
+    events->push(generation, [room = room, track_sp, pub_sp, identity]() {
         Ref<LiveKitTrack> track;
         track.instantiate();
         track->bind_track(track_sp);
@@ -738,8 +754,7 @@ void LiveKitRoom::GodotRoomDelegate::onTrackUnsubscribed(livekit::Room &r, const
     auto track_sp = e.track;
     auto pub_sp = e.publication;
     std::string identity(e.participant ? e.participant->identity() : "");
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, track_sp, pub_sp, identity]() {
+    events->push(generation, [room = room, track_sp, pub_sp, identity]() {
         Ref<LiveKitTrack> track;
         track.instantiate();
         track->bind_track(track_sp);
@@ -754,8 +769,7 @@ void LiveKitRoom::GodotRoomDelegate::onTrackUnsubscribed(livekit::Room &r, const
 void LiveKitRoom::GodotRoomDelegate::onTrackMuted(livekit::Room &r, const livekit::TrackMutedEvent &e) {
     auto pub_sp = e.publication;
     std::string identity(e.participant ? e.participant->identity() : "");
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, pub_sp, identity]() {
+    events->push(generation, [room = room, pub_sp, identity]() {
         Ref<LiveKitParticipant> p = room->_find_or_create_participant_by_identity(identity);
         Ref<LiveKitTrackPublication> pub;
         pub.instantiate();
@@ -767,8 +781,7 @@ void LiveKitRoom::GodotRoomDelegate::onTrackMuted(livekit::Room &r, const liveki
 void LiveKitRoom::GodotRoomDelegate::onTrackUnmuted(livekit::Room &r, const livekit::TrackUnmutedEvent &e) {
     auto pub_sp = e.publication;
     std::string identity(e.participant ? e.participant->identity() : "");
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, pub_sp, identity]() {
+    events->push(generation, [room = room, pub_sp, identity]() {
         Ref<LiveKitParticipant> p = room->_find_or_create_participant_by_identity(identity);
         Ref<LiveKitTrackPublication> pub;
         pub.instantiate();
@@ -780,8 +793,7 @@ void LiveKitRoom::GodotRoomDelegate::onTrackUnmuted(livekit::Room &r, const live
 void LiveKitRoom::GodotRoomDelegate::onLocalTrackPublished(livekit::Room &r, const livekit::LocalTrackPublishedEvent &e) {
     auto pub_sp = e.publication;
     auto track_sp = e.track;
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, pub_sp, track_sp]() {
+    events->push(generation, [room = room, pub_sp, track_sp]() {
         Ref<LiveKitLocalTrackPublication> pub;
         pub.instantiate();
         pub->bind_publication(pub_sp);
@@ -794,8 +806,7 @@ void LiveKitRoom::GodotRoomDelegate::onLocalTrackPublished(livekit::Room &r, con
 
 void LiveKitRoom::GodotRoomDelegate::onLocalTrackUnpublished(livekit::Room &r, const livekit::LocalTrackUnpublishedEvent &e) {
     auto pub_sp = e.publication;
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, pub_sp]() {
+    events->push(generation, [room = room, pub_sp]() {
         Ref<LiveKitLocalTrackPublication> pub;
         pub.instantiate();
         pub->bind_publication(pub_sp);
@@ -808,8 +819,7 @@ void LiveKitRoom::GodotRoomDelegate::onUserPacketReceived(livekit::Room &r, cons
     std::string identity(e.participant ? e.participant->identity() : "");
     int kind = (int)e.kind;
     std::string topic(e.topic);
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, data_copy, identity, kind, topic]() {
+    events->push(generation, [room = room, data_copy, identity, kind, topic]() {
         PackedByteArray data;
         data.resize(data_copy.size());
         memcpy(data.ptrw(), data_copy.data(), data_copy.size());
@@ -826,8 +836,7 @@ void LiveKitRoom::GodotRoomDelegate::onUserPacketReceived(livekit::Room &r, cons
 void LiveKitRoom::GodotRoomDelegate::onE2eeStateChanged(livekit::Room &r, const livekit::E2eeStateChangedEvent &e) {
     std::string identity(e.participant ? e.participant->identity() : "");
     int state = (int)e.state;
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, identity, state]() {
+    events->push(generation, [room = room, identity, state]() {
         Ref<LiveKitParticipant> p = room->_find_or_create_participant_by_identity(identity);
         if (p.is_valid()) {
             room->emit_signal("e2ee_state_changed", p, state);
@@ -838,8 +847,7 @@ void LiveKitRoom::GodotRoomDelegate::onE2eeStateChanged(livekit::Room &r, const 
 void LiveKitRoom::GodotRoomDelegate::onParticipantEncryptionStatusChanged(livekit::Room &r, const livekit::ParticipantEncryptionStatusChangedEvent &e) {
     std::string identity(e.participant ? e.participant->identity() : "");
     bool encrypted = e.is_encrypted;
-    std::lock_guard<std::mutex> lock(room->event_mutex_);
-    room->pending_events_.push_back([this, identity, encrypted]() {
+    events->push(generation, [room = room, identity, encrypted]() {
         Ref<LiveKitParticipant> p = room->_find_or_create_participant_by_identity(identity);
         if (p.is_valid()) {
             room->emit_signal("participant_encryption_status_changed", p, encrypted);
