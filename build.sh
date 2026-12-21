@@ -69,16 +69,18 @@ verify_checksum() {
 
 # --- Helper Functions ---
 BUILD_TARGET="template_release"
+PRECISION="single"
 
 show_usage() {
-    echo -e "${YELLOW}Usage: $0 [linux|macos|windows|android|ios|web] [arm64|x86_64] [--simulator] [--debug]${NC}"
+    echo -e "${YELLOW}Usage: $0 [linux|macos|windows|android|ios|web] [arm64|x86_64] [--simulator] [--debug] [precision=single|precision=double]${NC}"
     echo "  linux: Build for Linux (x86_64)"
     echo "  macos [arm64|x86_64]: Build for macOS (defaults to host arch)"
-    echo "  windows: Build for Windows (x86_64, cross-compile)"
+    echo "  windows: Build for Windows (x86_64, native MSVC build)"
     echo "  android [arm64|x86_64]: Build for Android (defaults to arm64, requires ANDROID_NDK_ROOT)"
     echo "  ios [--simulator]: Build for iOS devices or the iOS simulator (arm64, requires Xcode)"
     echo "  web: Build for the web (wasm32, single-threaded, requires emcc from emsdk on PATH)"
     echo "  --debug: Build debug variant (template_debug) instead of release"
+    echo "  precision=double: Build for a custom double-precision Godot (default: single)"
     exit 1
 }
 
@@ -113,6 +115,15 @@ setup_macos() {
 }
 
 setup_windows() {
+    # The published LiveKit SDK's C++ libraries use the MSVC ABI. A Linux
+    # MinGW cross-build cannot link them; fail before downloading dependencies.
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) ;;
+        *)
+            echo -e "${RED}The published Windows LiveKit C++ SDK requires a native MSVC build on Windows. Linux/MinGW cross-compilation is not supported with these SDK libraries.${NC}"
+            exit 1
+            ;;
+    esac
     PLATFORM="windows"
     ARCH="x86_64"
     SCONS_FLAGS="platform=windows arch=x86_64"
@@ -175,14 +186,20 @@ build_godotcpp() {
             ls godot-cpp/bin | grep -q '\.web\.' && other_pointer_size=true
         fi
     fi
+    # The generated Godot ABI bindings also differ by real_t precision.
+    # Older caches without a precision marker are single-precision.
+    local cached_precision="single"
+    if [ -f godot-cpp/.precision ]; then
+        cached_precision=$(cat godot-cpp/.precision)
+    fi
     if [ ! -f godot-cpp/.version ] || [ "$(cat godot-cpp/.version)" != "$GODOT_CPP_VERSION" ] \
-        || [ "$other_pointer_size" = true ]; then
+        || [ "$other_pointer_size" = true ] || [ "$cached_precision" != "$PRECISION" ]; then
         rm -rf godot-cpp
         git clone --depth 1 --branch "${GODOT_CPP_VERSION}" \
             https://github.com/godotengine/godot-cpp.git godot-cpp
     fi
 
-    local gcpp_flags="platform=${PLATFORM} target=${BUILD_TARGET}"
+    local gcpp_flags="platform=${PLATFORM} target=${BUILD_TARGET} precision=${PRECISION}"
     if [ -n "$ARCH" ]; then
         gcpp_flags="$gcpp_flags arch=${ARCH}"
     fi
@@ -207,6 +224,7 @@ build_godotcpp() {
     (cd godot-cpp && scons $gcpp_flags)
 
     echo "$GODOT_CPP_VERSION" > godot-cpp/.version
+    echo "$PRECISION" > godot-cpp/.precision
     echo -e "${GREEN}godot-cpp built successfully!${NC}"
 }
 
@@ -592,7 +610,7 @@ install_dependencies() {
 # Function to build the main project
 build_main_project() {
     echo -e "${YELLOW}Building main project (${BUILD_TARGET})...${NC}"
-    scons $SCONS_FLAGS target=$BUILD_TARGET
+    scons $SCONS_FLAGS target=$BUILD_TARGET precision=$PRECISION
     echo -e "${GREEN}Main project build completed!${NC}"
     
     # Copy shared libraries next to the Godot GDExtension library so they can be loaded
@@ -700,6 +718,9 @@ main() {
             --debug)
                 BUILD_TARGET="template_debug"
                 ;;
+            precision=single|precision=double)
+                PRECISION="${arg#precision=}"
+                ;;
             linux|macos|windows|android|ios|web)
                 platform_arg="$arg"
                 ;;
@@ -740,7 +761,7 @@ main() {
             ;;
     esac
 
-    echo -e "${BLUE}Platform: ${PLATFORM}, Architecture: ${ARCH}${NC}"
+    echo -e "${BLUE}Platform: ${PLATFORM}, Architecture: ${ARCH}, Precision: ${PRECISION}${NC}"
     echo ""
 
     install_dependencies
