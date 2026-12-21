@@ -24,7 +24,7 @@ jobs:
             os-name: macOS (arm64)
             platform: macos
             arch: arm64
-          - os: macos-latest
+          - os: macos-15-intel
             os-name: macOS (x86_64)
             platform: macos
             arch: x86_64
