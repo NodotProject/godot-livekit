@@ -67,7 +67,8 @@ fi
 
 # Import project first
 echo -e "${YELLOW}Importing project...${NC}"
-$TIMEOUT_CMD 60s "$GODOT_CMD" --headless --import
+# First launch under Rosetta can take over a minute on a cold runner.
+"$TIMEOUT_CMD" -k 10s 300s "$GODOT_CMD" --headless --import
 
 run_suite() {
     local suite="$1" limit="$2" status=0
