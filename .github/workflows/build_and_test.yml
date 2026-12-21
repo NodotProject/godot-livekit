@@ -74,6 +74,7 @@ jobs:
           livekit-sdk
           livekit-sdk-android-*
         key: deps-${{ matrix.platform }}-${{ matrix.arch || matrix.platform }}-${{ hashFiles('build.sh', 'patches/**') }}
+        restore-keys: deps-${{ matrix.platform }}-${{ matrix.arch || matrix.platform }}-
 
     - name: Build GDExtension
       shell: bash
@@ -148,6 +149,7 @@ jobs:
           godot-cpp
           .sconsign.dblite
         key: deps-web-${{ env.EMSCRIPTEN_VERSION }}-${{ hashFiles('build.sh', 'SConstruct.web') }}
+        restore-keys: deps-web-${{ env.EMSCRIPTEN_VERSION }}-
 
     - name: Build GDExtension
       run: ./build.sh web
@@ -237,6 +239,7 @@ jobs:
           livekit-sdk
           livekit-sdk-android-*
         key: deps-android-x86_64-${{ hashFiles('build.sh', 'patches/**') }}
+        restore-keys: deps-android-x86_64-
 
     # x86_64, since GitHub's runners can only emulate their own architecture at a usable speed. The
     # editor that exports the app needs the Linux library, which adds libwebrtc.jar to the export.
@@ -354,6 +357,7 @@ jobs:
           livekit-sdk
           livekit-sdk-ios-*
         key: deps-ios-${{ hashFiles('build.sh', 'patches/**') }}
+        restore-keys: deps-ios-
 
     # The iOS export runs in the macOS editor, which loads the extension's macOS library.
     - name: Build GDExtension

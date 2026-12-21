@@ -1,0 +1,82 @@
+diff --git a/src/platform/macos/macos_backend.mm b/src/platform/macos/macos_backend.mm
+index 5256f68..5f11bb4 100644
+--- a/src/platform/macos/macos_backend.mm
++++ b/src/platform/macos/macos_backend.mm
+@@ -26,3 +26,4 @@ class MacOSBackend;
+ @interface FTStreamOutput : NSObject <SCStreamOutput>
+-@property(assign) frametap::internal::MacOSBackend *backend;
++@property(nonatomic, assign) frametap::internal::MacOSBackend *backend;
++@property(nonatomic, assign) BOOL started;
+ @end
+@@ -100,8 +101,13 @@ public:
+       return;
+-    should_stop_ = true;
+-    dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+-    [stream_ stopCaptureWithCompletionHandler:^(NSError *_Nullable) {
+-      dispatch_semaphore_signal(finished);
+-    }];
+-    dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);
++    // Detach before releasing the backend. A queued sample can still arrive
++    // after stopCapture completes. Wait for an in-flight sample under the
++    // same lock, never for ScreenCaptureKit on the caller's thread.
++    FTStreamOutput *output = output_delegate_;
++    bool started;
++    @synchronized(output) {
++      output.backend = nullptr;
++      started = output.started;
++    }
++    if (started)
++      stop_stream(stream_, output);
+     stream_ = nil;
+@@ -136,5 +142,2 @@ public:
+
+-    if (should_stop_)
+-      return;
+-
+     CVPixelBufferRef pixelBuffer =
+@@ -278,10 +281,28 @@ private:
+
++  static void stop_stream(SCStream *stream, FTStreamOutput *output) {
++    [stream stopCaptureWithCompletionHandler:^(NSError *_Nullable) {
++      // Keep this session alive through its last callback.
++      [stream removeStreamOutput:output type:SCStreamOutputTypeScreen error:nullptr];
++    }];
++  }
++
+   void start_stream() {
+-    should_stop_ = false;
+     last_pts_ = kCMTimeZero;
+-    dispatch_semaphore_t started = dispatch_semaphore_create(0);
+-    [stream_ startCaptureWithCompletionHandler:^(NSError *_Nullable) {
+-      dispatch_semaphore_signal(started);
++    SCStream *stream = stream_;
++    FTStreamOutput *output = output_delegate_;
++    // Capture only this session's Objective-C objects, never the C++ owner.
++    [stream startCaptureWithCompletionHandler:^(NSError *_Nullable error) {
++      if (error) {
++        NSLog(@"FrameTap: startCapture failed: %@", error);
++        return;
++      }
++      @synchronized(output) {
++        if (output.backend) {
++          output.started = YES;
++          return;
++        }
++      }
++      // stop() ran during startup. Exactly one side issues the stop.
++      MacOSBackend::stop_stream(stream, output);
+     }];
+-    dispatch_semaphore_wait(started, DISPATCH_TIME_FOREVER);
+   }
+@@ -324,3 +345,2 @@ private:
+   FTStreamOutput *output_delegate_ = nil;
+-  bool should_stop_ = false;
+   CMTime last_pts_ = kCMTimeZero;
+@@ -511,3 +531,6 @@ PermissionCheck check_platform_permissions() {
+   CFRetain(sampleBuffer);
+-  self.backend->on_sample_buffer(sampleBuffer);
++  @synchronized(self) {
++    if (self.backend)
++      self.backend->on_sample_buffer(sampleBuffer);
++  }
+   CFRelease(sampleBuffer);
