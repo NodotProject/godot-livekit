@@ -210,6 +210,15 @@ build_godotcpp() {
     echo -e "${GREEN}godot-cpp built successfully!${NC}"
 }
 
+extract_zip() {
+    if [ "$PLATFORM" = windows ]; then
+        # Git Bash may lack unzip. CI already sets up Python for SCons.
+        python -m zipfile -e "$1" "$2"
+    else
+        unzip -q "$1" -d "$2"
+    fi
+}
+
 # Function to download livekit
 fetch_livekit() {
     echo -e "${YELLOW}Fetching LiveKit C++ SDK for ${PLATFORM} (${ARCH})...${NC}"
@@ -222,7 +231,7 @@ fetch_livekit() {
     
     echo -e "${YELLOW}Extracting...${NC}"
     if [[ "$LIVEKIT_ARCHIVE" == *.zip ]]; then
-        unzip -q "${LIVEKIT_ARCHIVE}" -d ${LIVEKIT_SDK_DIR}
+        extract_zip "$LIVEKIT_ARCHIVE" "$LIVEKIT_SDK_DIR"
         local inner_dir=$(ls livekit-sdk)
         if [ -d "${LIVEKIT_SDK_DIR}/${inner_dir}/include" ]; then
             mv ${LIVEKIT_SDK_DIR}/${inner_dir}/* ${LIVEKIT_SDK_DIR}/
@@ -408,7 +417,7 @@ fetch_frametap() {
     curl -sL "${url}" -o "${archive}"
 
     echo -e "${YELLOW}Extracting...${NC}"
-    unzip -q "${archive}" -d frametap
+    extract_zip "$archive" frametap
 
     # If the zip has a nested directory, flatten it
     local inner_dir=$(ls frametap)
@@ -469,7 +478,7 @@ install_dependencies() {
         fi
         
     elif [ "$PLATFORM" == "windows" ]; then
-        local required_tools=("scons" "curl" "unzip")
+        local required_tools=("scons" "curl" "python")
         local missing_tools=()
         
         for tool in "${required_tools[@]}"; do
