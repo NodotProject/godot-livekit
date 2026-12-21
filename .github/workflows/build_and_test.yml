@@ -10,6 +10,7 @@ jobs:
     name: Build and Test for ${{ matrix.os-name }}
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           # Pinned, since the library needs the glibc version it was built with or newer.
