@@ -11,6 +11,7 @@
 #include <livekit/room_delegate.h>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <memory>
 #include <vector>
@@ -41,13 +42,43 @@ public:
     };
 
 private:
+    // A native connection's completion and delegate events may outlive that
+    // connection. Store the queue independently of the Room, so a detached
+    // SDK thread can safely discard its own events after replacement or destruction.
+    struct ConnectionEvents {
+        std::mutex mutex;
+        uint64_t generation = 0;
+        bool closed = false;
+        std::vector<std::function<void()>> pending;
+
+        void invalidate(bool close = false) {
+            std::vector<std::function<void()>> stale;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                ++generation;
+                closed = close;
+                pending.swap(stale);
+            }
+        }
+
+        void push(uint64_t source_generation, std::function<void()> fn) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!closed && generation == source_generation) {
+                pending.push_back(std::move(fn));
+            }
+        }
+    };
+    std::shared_ptr<ConnectionEvents> events_ = std::make_shared<ConnectionEvents>();
+
     class GodotRoomDelegate : public livekit::RoomDelegate {
     private:
         LiveKitRoom *room;
+        std::shared_ptr<ConnectionEvents> events;
+        uint64_t generation;
 
     public:
         GodotRoomDelegate(LiveKitRoom *p_room) :
-                room(p_room) {}
+                room(p_room), events(p_room->events_), generation(p_room->events_->generation) {}
 
         void onParticipantConnected(livekit::Room &r, const livekit::ParticipantConnectedEvent &e) override;
         void onParticipantDisconnected(livekit::Room &r, const livekit::ParticipantDisconnectedEvent &e) override;
@@ -93,7 +124,7 @@ private:
     // Connection timeout: poll_events() checks elapsed time and forces
     // failure when connect() takes longer than this (seconds, 0 = no limit).
     double connect_timeout_sec_{15.0};
-    uint64_t connect_start_ms_{0};
+    std::chrono::steady_clock::time_point connect_start_;
 
     // Guards `this` access from detached threads.  Captured by value in
     // thread lambdas so it remains valid even after `this` is destroyed.
@@ -102,10 +133,6 @@ private:
     // Auto-poll: when true, the poller calls poll_events() every frame.
     bool auto_poll_{true};
 
-    // Thread-safe event queue: callbacks push lambdas from background
-    // threads; poll_events() drains and executes them on the main thread.
-    std::mutex event_mutex_;
-    std::vector<std::function<void()>> pending_events_;
 #ifdef LIVEKIT_E2EE_SUPPORTED
     Ref<LiveKitE2eeManager> e2ee_manager_;
 #endif
@@ -125,6 +152,7 @@ public:
 
 private:
     void _finalize_connection(bool success);
+    void _fail_connection_timeout();
 
 public:
 
