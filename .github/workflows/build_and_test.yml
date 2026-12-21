@@ -99,14 +99,6 @@ jobs:
       if: matrix.platform == 'macos'
       run: brew install coreutils
 
-    - name: Install GUT
-      if: matrix.platform != 'windows' && matrix.platform != 'android'
-      run: |
-        git clone --depth 1 --branch v9.3.0 https://github.com/bitwes/Gut.git /tmp/gut
-        mkdir -p addons
-        cp -r /tmp/gut/addons/gut addons/gut
-        rm -rf /tmp/gut
-
     - name: Run tests
       if: matrix.platform != 'windows' && matrix.platform != 'android'
       run: ./test.sh
@@ -116,8 +108,8 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: test-results-${{ matrix.os-name }}-${{ matrix.arch || matrix.platform }}
-        path: test_results.xml
-        if-no-files-found: ignore
+        path: test_results_*.xml
+        if-no-files-found: error
 
   web:
     name: Build and Test for Web
