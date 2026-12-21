@@ -86,6 +86,26 @@ func test_unpublish_track():
 		"Track publications should be empty after unpublish")
 
 
+func test_unpublish_track_refuses_an_unknown_sid():
+	if _skip_if_no_server():
+		return
+	await _connect_both_rooms()
+	var source = LiveKitAudioSource.create(48000, 1, 0)
+	var track = LiveKitLocalAudioTrack.create("test_audio_unknown_sid", source)
+	var lp = _room.get_local_participant()
+	lp.publish_track(track, {})
+	await _poll_until(_room, func():
+		return lp.get_track_publications().size() > 0, 5.0)
+	# Passing the track instead of its SID is an easy mistake: Godot turns the
+	# object into a string. The SDK aborts the whole app on a SID it does not
+	# know (a Rust panic across the FFI), so it must be refused before that.
+	lp.unpublish_track(str(track))
+	lp.unpublish_track("TR_not_a_published_track")
+	assert_push_error(2)
+	assert_eq(lp.get_track_publications().size(), 1,
+		"An unknown SID unpublishes nothing")
+
+
 func test_remote_track_subscribed():
 	if _skip_if_no_server():
 		return
