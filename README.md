@@ -74,6 +74,8 @@ This repository includes a custom `build.sh` script that fetches the LiveKit C++
      ./build.sh ios --simulator
      ```
 
+**Double-precision Godot (custom builds):** add `precision=double` to your chosen command (for example, `./build.sh linux precision=double`). This builds both godot-cpp and the extension for Godot’s double-precision ABI. The default remains `precision=single`, used by official releases. Build and install only the variant matching your Godot editor and export templates; the output replaces the corresponding single-precision extension. Windows uses native MSVC because the published LiveKit SDK is compiled with MSVC, so its C++ ABI is not compatible with MinGW.
+
 Once the build is complete, the compiled libraries (`.so`, `.dylib`, `.dll`, or `.xcframework`) and the LiveKit shared libraries will be placed in the `addons/godot-livekit/bin/` directory.
 
 ## Usage in Godot
