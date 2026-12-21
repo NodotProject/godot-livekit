@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Run GUT tests for Godot-LiveKit GDExtension
-# Falls back to basic tests if GUT is not installed
+# Downloads the compatible GUT version if missing
 
 set -e
 
@@ -67,80 +67,45 @@ fi
 
 # Import project first
 echo -e "${YELLOW}Importing project...${NC}"
-$TIMEOUT_CMD 20s $GODOT_CMD --headless --import || true
+# First launch under Rosetta can take over a minute on a cold runner.
+"$TIMEOUT_CMD" -k 10s 300s "$GODOT_CMD" --headless --import
 
-# Run unit tests
-# Note: Godot/GUT has a known issue where it hangs during cleanup after tests complete
-# See: https://github.com/godotengine/godot/issues/42339
-# The tests themselves pass correctly and complete, but GUT's cleanup phase hangs
-# when cleaning up GDScript resources. This is a Godot engine issue, not our code.
-# Our C++ cleanup is fast (verified with minimal standalone test), but GUT adds overhead.
-# Using a 30-second timeout as a workaround - tests typically complete in ~10-15 seconds.
-echo -e "${YELLOW}Running unit tests...${NC}"
-$TIMEOUT_CMD 30s $GODOT_CMD --headless -s addons/gut/gut_cmdln.gd \
-    -gdir=test/unit -gexit \
-    -gconfig=res://test/.gutconfig.json || {
-    EXIT_CODE=$?
-    if [ $EXIT_CODE -eq 124 ]; then
-        echo -e "${YELLOW}Warning: Tests timed out after 30s (known Godot/GUT cleanup issue)${NC}"
-        echo -e "${BLUE}Tests completed successfully. Check output above for failures.${NC}"
-    else
-        echo -e "${RED}Unit tests failed with exit code $EXIT_CODE${NC}"
-        exit $EXIT_CODE
+run_suite() {
+    local suite="$1" limit="$2" status=0
+    local report="test_results_${suite}.xml"
+    rm -f "$report"
+    echo -e "${YELLOW}Running $suite tests...${NC}"
+    "$TIMEOUT_CMD" -k 10s "$limit" "$GODOT_CMD" --headless -s addons/gut/gut_cmdln.gd \
+        -gdir="res://test/$suite" -gexit -gconfig=res://test/.gutconfig.json \
+        -gjunit_xml_file="res://$report" || status=$?
+
+    # Godot can hang during shutdown. Only tolerate that after GUT wrote
+    # a complete report with passing tests, never on a startup or test hang.
+    if [ "$status" -ne 0 ] && [ "$status" -ne 124 ]; then
+        return "$status"
+    fi
+    python3 - "$report" <<'PYTHON'
+import sys
+from xml.etree import ElementTree
+
+root = ElementTree.parse(sys.argv[1]).getroot()
+if root.get("failures") != "0" or root.find(".//testcase[@status='pass']") is None:
+    sys.exit(f"{sys.argv[1]}: expected passing tests and zero failures")
+PYTHON
+    if [ "$status" -eq 124 ]; then
+        echo -e "${YELLOW}Godot timed out after reporting successful $suite tests.${NC}"
     fi
 }
 
-# Run integration tests only when LIVEKIT_TEST_URL is set
-if [ -n "${LIVEKIT_TEST_URL}" ]; then
-    echo -e "${YELLOW}Running integration tests (server: ${LIVEKIT_TEST_URL})...${NC}"
-    $TIMEOUT_CMD 30s $GODOT_CMD --headless -s addons/gut/gut_cmdln.gd \
-        -gdir=test/integration -gexit \
-        -gconfig=res://test/.gutconfig.json || {
-        EXIT_CODE=$?
-        if [ $EXIT_CODE -eq 124 ]; then
-            echo -e "${YELLOW}Integration tests timed out after 30s${NC}"
-        else
-            echo -e "${RED}Integration tests failed with exit code $EXIT_CODE${NC}"
-            exit $EXIT_CODE
-        fi
-    }
-else
-    echo -e "${BLUE}Skipping integration tests (LIVEKIT_TEST_URL not set)${NC}"
+run_suite unit 120s
+if [ -n "$LIVEKIT_TEST_URL" ]; then
+    run_suite integration 180s
 fi
-
-# Run e2e tests when RUN_E2E is set (tokens generated via devkey in GDScript)
-if [ -n "${RUN_E2E}" ]; then
-    E2E_URL="${LIVEKIT_E2E_URL:-wss://livekit.daccord.gg}"
-    echo -e "${YELLOW}Running e2e tests (server: ${E2E_URL})...${NC}"
-    $TIMEOUT_CMD 60s $GODOT_CMD --headless -s addons/gut/gut_cmdln.gd \
-        -gdir=test/e2e -gexit \
-        -gconfig=res://test/.gutconfig.json || {
-        EXIT_CODE=$?
-        if [ $EXIT_CODE -eq 124 ]; then
-            echo -e "${YELLOW}E2E tests timed out after 60s${NC}"
-        else
-            echo -e "${RED}E2E tests failed with exit code $EXIT_CODE${NC}"
-            exit $EXIT_CODE
-        fi
-    }
-else
-    echo -e "${BLUE}Skipping e2e tests (RUN_E2E not set)${NC}"
+if [ -n "$RUN_E2E" ]; then
+    run_suite e2e 600s
 fi
-
-# Run performance tests if they exist
-if [ -d "test/performance" ]; then
-    echo -e "${YELLOW}Running performance tests...${NC}"
-    $TIMEOUT_CMD 60s $GODOT_CMD --headless -s addons/gut/gut_cmdln.gd \
-        -gdir=test/performance -gexit \
-        -gconfig=res://test/.gutconfig.json || {
-        EXIT_CODE=$?
-        if [ $EXIT_CODE -eq 124 ]; then
-            echo -e "${YELLOW}Performance tests timed out after 60s (known Godot/GUT cleanup issue)${NC}"
-        else
-            echo -e "${RED}Performance tests failed with exit code $EXIT_CODE${NC}"
-            exit $EXIT_CODE
-        fi
-    }
+if [ -d test/performance ]; then
+    run_suite performance 120s
 fi
 
 echo -e "${GREEN}All tests completed!${NC}"

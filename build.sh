@@ -210,6 +210,15 @@ build_godotcpp() {
     echo -e "${GREEN}godot-cpp built successfully!${NC}"
 }
 
+extract_zip() {
+    if [ "$PLATFORM" = windows ]; then
+        # Git Bash may lack unzip. CI already sets up Python for SCons.
+        python -m zipfile -e "$1" "$2"
+    else
+        unzip -q "$1" -d "$2"
+    fi
+}
+
 # Function to download livekit
 fetch_livekit() {
     echo -e "${YELLOW}Fetching LiveKit C++ SDK for ${PLATFORM} (${ARCH})...${NC}"
@@ -222,7 +231,7 @@ fetch_livekit() {
     
     echo -e "${YELLOW}Extracting...${NC}"
     if [[ "$LIVEKIT_ARCHIVE" == *.zip ]]; then
-        unzip -q "${LIVEKIT_ARCHIVE}" -d ${LIVEKIT_SDK_DIR}
+        extract_zip "$LIVEKIT_ARCHIVE" "$LIVEKIT_SDK_DIR"
         local inner_dir=$(ls livekit-sdk)
         if [ -d "${LIVEKIT_SDK_DIR}/${inner_dir}/include" ]; then
             mv ${LIVEKIT_SDK_DIR}/${inner_dir}/* ${LIVEKIT_SDK_DIR}/
@@ -369,6 +378,14 @@ fetch_livekit_js() {
     echo -e "${GREEN}livekit-client downloaded successfully!${NC}"
 }
 
+frametap_version_key() {
+    if [ "$PLATFORM" == macos ]; then
+        echo "${FRAMETAP_VERSION}-${ARCH}-$(git hash-object patches/frametap-macos.patch)"
+    else
+        echo "$FRAMETAP_VERSION"
+    fi
+}
+
 # Function to check if frametap cache is valid
 check_frametap_cache() {
     echo -e "${YELLOW}Checking frametap cache...${NC}"
@@ -378,9 +395,7 @@ check_frametap_cache() {
         return 1
     fi
 
-    local version_key="$FRAMETAP_VERSION"
-    [ "$PLATFORM" == "macos" ] && version_key="${FRAMETAP_VERSION}-${ARCH}"
-    if [ -f "frametap/.version" ] && [ "$(cat frametap/.version)" = "$version_key" ]; then
+    if [ -f "frametap/.version" ] && [ "$(cat frametap/.version)" = "$(frametap_version_key)" ]; then
         echo -e "${GREEN}frametap cache is valid!${NC}"
         return 0
     fi
@@ -393,22 +408,30 @@ check_frametap_cache() {
 fetch_frametap() {
     echo -e "${YELLOW}Fetching frametap for ${PLATFORM}...${NC}"
 
-    local archive
-    if [ "$PLATFORM" == "macos" ]; then
-        archive="frametap-lib-${PLATFORM}-${ARCH}.zip"
-    else
-        archive="frametap-lib-${PLATFORM}.zip"
-    fi
-    local url="https://github.com/krazyjakee/frametap/releases/download/v${FRAMETAP_VERSION}/${archive}"
-
     rm -rf frametap
     mkdir -p frametap
+    if [ "$PLATFORM" == "macos" ]; then
+        # v0.1.3 needs a session lifetime fix for late ScreenCaptureKit callbacks.
+        local commit=0de5af7f1e7287f5ee76f236202c14fe3c34855d
+        curl -fsSL "https://codeload.github.com/krazyjakee/frametap/tar.gz/$commit" -o frametap/source.tar.gz
+        verify_checksum frametap/source.tar.gz e4aab9d0f9375fda5f9447e742ecb6a8b86422ff7d8063cbab5619e4e4873a5a
+        tar -xzf frametap/source.tar.gz -C frametap --strip-components=1
+        touch frametap/.gdignore
+        git apply --directory=frametap patches/frametap-macos.patch
+        (cd frametap && scons macos_arch="$ARCH" libframetap.a)
+        mkdir -p frametap/lib
+        mv frametap/libframetap.a frametap/lib/
+        frametap_version_key > frametap/.version
+        return
+    fi
 
+    local archive="frametap-lib-${PLATFORM}.zip"
+    local url="https://github.com/krazyjakee/frametap/releases/download/v${FRAMETAP_VERSION}/${archive}"
     echo -e "${YELLOW}Downloading ${url}...${NC}"
     curl -sL "${url}" -o "${archive}"
 
     echo -e "${YELLOW}Extracting...${NC}"
-    unzip -q "${archive}" -d frametap
+    extract_zip "$archive" frametap
 
     # If the zip has a nested directory, flatten it
     local inner_dir=$(ls frametap)
@@ -418,9 +441,7 @@ fetch_frametap() {
     fi
 
     rm "${archive}"
-    local version_key="$FRAMETAP_VERSION"
-    [ "$PLATFORM" == "macos" ] && version_key="${FRAMETAP_VERSION}-${ARCH}"
-    echo "$version_key" > frametap/.version
+    frametap_version_key > frametap/.version
     echo -e "${GREEN}frametap downloaded and extracted successfully!${NC}"
 }
 
@@ -469,7 +490,7 @@ install_dependencies() {
         fi
         
     elif [ "$PLATFORM" == "windows" ]; then
-        local required_tools=("scons" "curl" "unzip")
+        local required_tools=("scons" "curl" "python")
         local missing_tools=()
         
         for tool in "${required_tools[@]}"; do

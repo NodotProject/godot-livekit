@@ -10,6 +10,7 @@ jobs:
     name: Build and Test for ${{ matrix.os-name }}
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           # Pinned, since the library needs the glibc version it was built with or newer.
@@ -23,7 +24,7 @@ jobs:
             os-name: macOS (arm64)
             platform: macos
             arch: arm64
-          - os: macos-latest
+          - os: macos-15-intel
             os-name: macOS (x86_64)
             platform: macos
             arch: x86_64
@@ -73,6 +74,7 @@ jobs:
           livekit-sdk
           livekit-sdk-android-*
         key: deps-${{ matrix.platform }}-${{ matrix.arch || matrix.platform }}-${{ hashFiles('build.sh', 'patches/**') }}
+        restore-keys: deps-${{ matrix.platform }}-${{ matrix.arch || matrix.platform }}-
 
     - name: Build GDExtension
       shell: bash
@@ -89,22 +91,16 @@ jobs:
           wget https://github.com/godotengine/godot/releases/download/4.5-stable/Godot_v4.5-stable_macos.universal.zip
           unzip Godot_v4.5-stable_macos.universal.zip
           xattr -cr Godot.app
-          codesign --force --deep --sign - Godot.app
-          mv Godot.app/Contents/MacOS/Godot godot
+          # The universal editor defaults to arm64 on Apple Silicon, even
+          # when this job built only the x86_64 extension.
+          lipo Godot.app/Contents/MacOS/Godot -thin "${{ matrix.arch }}" -output godot
+          codesign --force --sign - godot
         fi
         chmod +x godot
 
     - name: Install coreutils for timeout (macOS)
       if: matrix.platform == 'macos'
       run: brew install coreutils
-
-    - name: Install GUT
-      if: matrix.platform != 'windows' && matrix.platform != 'android'
-      run: |
-        git clone --depth 1 --branch v9.3.0 https://github.com/bitwes/Gut.git /tmp/gut
-        mkdir -p addons
-        cp -r /tmp/gut/addons/gut addons/gut
-        rm -rf /tmp/gut
 
     - name: Run tests
       if: matrix.platform != 'windows' && matrix.platform != 'android'
@@ -115,8 +111,8 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: test-results-${{ matrix.os-name }}-${{ matrix.arch || matrix.platform }}
-        path: test_results.xml
-        if-no-files-found: ignore
+        path: test_results_*.xml
+        if-no-files-found: error
 
   web:
     name: Build and Test for Web
@@ -153,6 +149,7 @@ jobs:
           godot-cpp
           .sconsign.dblite
         key: deps-web-${{ env.EMSCRIPTEN_VERSION }}-${{ hashFiles('build.sh', 'SConstruct.web') }}
+        restore-keys: deps-web-${{ env.EMSCRIPTEN_VERSION }}-
 
     - name: Build GDExtension
       run: ./build.sh web
@@ -242,6 +239,7 @@ jobs:
           livekit-sdk
           livekit-sdk-android-*
         key: deps-android-x86_64-${{ hashFiles('build.sh', 'patches/**') }}
+        restore-keys: deps-android-x86_64-
 
     # x86_64, since GitHub's runners can only emulate their own architecture at a usable speed. The
     # editor that exports the app needs the Linux library, which adds libwebrtc.jar to the export.
@@ -359,6 +357,7 @@ jobs:
           livekit-sdk
           livekit-sdk-ios-*
         key: deps-ios-${{ hashFiles('build.sh', 'patches/**') }}
+        restore-keys: deps-ios-
 
     # The iOS export runs in the macOS editor, which loads the extension's macOS library.
     - name: Build GDExtension

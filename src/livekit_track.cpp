@@ -27,7 +27,11 @@ Dictionary inbound_rtp_to_dict(const livekit::RtcInboundRtpStats &s) {
     dict["packets_lost"] = (int64_t)s.received.packets_lost;
     dict["jitter"] = s.received.jitter;
     dict["track_identifier"] = String(s.inbound.track_identifier.c_str());
+    dict["frames_received"] = (int64_t)s.inbound.frames_received;
     dict["frames_decoded"] = (int)s.inbound.frames_decoded;
+    dict["key_frames_decoded"] = (int)s.inbound.key_frames_decoded;
+    dict["decoder_implementation"] = String(s.inbound.decoder_implementation.c_str());
+    dict["power_efficient_decoder"] = s.inbound.power_efficient_decoder;
     dict["frames_dropped"] = (int)s.inbound.frames_dropped;
     dict["frame_width"] = (int)s.inbound.frame_width;
     dict["frame_height"] = (int)s.inbound.frame_height;
