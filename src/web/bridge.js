@@ -620,7 +620,13 @@
     local_unpublish_track(id, participantId, sid) {
       const lp = localParticipantOf(id, participantId);
       const pub = lp.trackPublications.get(sid);
-      if (pub && pub.track) {
+      if (!pub) {
+        // As natively. Easy to reach by passing the track itself, which Godot turns into a string.
+        throw new Error(
+          `no published track has SID "${sid}" (pass LiveKitTrackPublication.get_sid() or a key of get_track_publications())`,
+        );
+      }
+      if (pub.track) {
         const track = pub.track;
         roomOf(id).tracks.delete(track);
         lp.unpublishTrack(track)

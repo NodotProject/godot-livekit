@@ -269,6 +269,15 @@ void LiveKitLocalParticipant::unpublish_track(const String &track_sid) {
         return;
     }
     std::string sid = track_sid.utf8().get_data();
+    // The SDK's FFI unwraps its lookup of the SID, so an unknown one is a Rust panic that aborts the
+    // whole app (no exception call_sdk could catch). Easy to reach: passing the track itself, which
+    // Godot turns into a string such as "<LiveKitLocalAudioTrack#...>".
+    const auto &pubs = lp->trackPublications();
+    if (pubs.find(sid) == pubs.end()) {
+        UtilityFunctions::push_error("LiveKitLocalParticipant::unpublish_track: no published track has SID \"", track_sid,
+                "\" (pass LiveKitTrackPublication.get_sid() or a key of get_track_publications())");
+        return;
+    }
     if (!call_sdk("LiveKitLocalParticipant::unpublish_track", [&] { lp->unpublishTrack(sid); })) {
         return;
     }
