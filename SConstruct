@@ -121,6 +121,9 @@ if is_android:
         env.Append(CCFLAGS=['-march=armv8-a'])
     env.Append(CXXFLAGS=['-std=c++20'])
     env.Append(LINKFLAGS=[f'--target={android_target}', f'--sysroot={ndk_sysroot}'])
+    # On a macOS host SCons loads its applelink tool, whose SHLINKFLAGS is -dynamiclib. The NDK's
+    # clang ignores that, links an executable, and fails with "undefined symbol: main".
+    env['SHLINKFLAGS'] = ['$LINKFLAGS', '-shared']
     env.Append(CPPDEFINES=['ANDROID_ENABLED', 'UNIX_ENABLED'])
 elif is_ios:
     min_version_flag = (f'-mios-simulator-version-min={ios_min_version}' if ios_simulator
