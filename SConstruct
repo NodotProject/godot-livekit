@@ -121,6 +121,8 @@ if is_android:
         env.Append(CCFLAGS=['-march=armv8-a'])
     env.Append(CXXFLAGS=['-std=c++20'])
     env.Append(LINKFLAGS=[f'--target={android_target}', f'--sysroot={ndk_sysroot}'])
+    # 16 KB pages (Android 15+, required on Google Play): align LOAD segments to 16 KB.
+    env.Append(LINKFLAGS=['-Wl,-z,max-page-size=16384'])
     # On a macOS host SCons loads its applelink tool, whose SHLINKFLAGS is -dynamiclib. The NDK's
     # clang ignores that, links an executable, and fails with "undefined symbol: main".
     env['SHLINKFLAGS'] = ['$LINKFLAGS', '-shared']
