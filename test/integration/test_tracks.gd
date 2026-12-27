@@ -135,3 +135,23 @@ func test_remote_track_subscribed():
 				return
 	gut.p("Remote track subscription may require more time (informational)")
 	pass_test("Track publish completed without crash")
+
+
+func test_only_allowed_participants_can_subscribe():
+	if _skip_if_no_server():
+		return
+	await _connect_both_rooms()
+	# Room 2 subscribes to everything it may, so only the permissions keep it from the track.
+	_room2.track_subscribed.connect(func(_track, _publication, _participant):
+		_track_subscribed_on_remote = true)
+	var lp = _room.get_local_participant()
+	lp.set_track_subscription_permissions(false)
+	var source = LiveKitAudioSource.create(48000, 1, 0)
+	lp.publish_track(LiveKitLocalAudioTrack.create("test_permissions", source), {})
+	var subscribed = await _poll_until(_room2, func():
+		return _track_subscribed_on_remote, 2.0)
+	assert_false(subscribed, "Nobody is allowed to subscribe yet")
+	lp.set_track_subscription_permissions(false, [_room2.get_local_participant().get_identity()])
+	subscribed = await _poll_until(_room2, func():
+		return _track_subscribed_on_remote, 10.0)
+	assert_true(subscribed, "Room 2 subscribes once its identity is allowed")

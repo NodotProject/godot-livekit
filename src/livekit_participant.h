@@ -84,6 +84,7 @@ public:
     void set_metadata(const String &metadata);
     void set_name(const String &name);
     void set_attributes(const Dictionary &attributes);
+    void set_track_subscription_permissions(bool allow_all_participants, const PackedStringArray &allowed_identities);
 
     Dictionary get_track_publications() const;
     Ref<LiveKitLocalTrackPublication> publish_track(const Ref<LiveKitTrack> &track, const Dictionary &options);
