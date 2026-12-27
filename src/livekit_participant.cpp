@@ -97,6 +97,7 @@ void LiveKitLocalParticipant::_bind_methods() {
     ClassDB::bind_method(D_METHOD("set_metadata", "metadata"), &LiveKitLocalParticipant::set_metadata);
     ClassDB::bind_method(D_METHOD("set_name", "name"), &LiveKitLocalParticipant::set_name);
     ClassDB::bind_method(D_METHOD("set_attributes", "attributes"), &LiveKitLocalParticipant::set_attributes);
+    ClassDB::bind_method(D_METHOD("set_track_subscription_permissions", "allow_all_participants", "allowed_identities"), &LiveKitLocalParticipant::set_track_subscription_permissions, DEFVAL(PackedStringArray()));
     ClassDB::bind_method(D_METHOD("get_track_publications"), &LiveKitLocalParticipant::get_track_publications);
     ClassDB::bind_method(D_METHOD("publish_track", "track", "options"), &LiveKitLocalParticipant::publish_track, DEFVAL(Dictionary()));
     ClassDB::bind_method(D_METHOD("unpublish_track", "track_sid"), &LiveKitLocalParticipant::unpublish_track);
@@ -189,6 +190,26 @@ void LiveKitLocalParticipant::set_attributes(const Dictionary &attributes) {
         attrs[std::string(key.utf8().get_data())] = std::string(value.utf8().get_data());
     }
     call_sdk("LiveKitLocalParticipant::set_attributes", [&] { lp->setAttributes(attrs); });
+}
+
+// Chooses who may subscribe to the local participant's tracks: everyone, or only those with the given identities.
+void LiveKitLocalParticipant::set_track_subscription_permissions(bool allow_all_participants, const PackedStringArray &allowed_identities) {
+    auto lp = get_native_local_participant();
+    if (!lp) {
+        UtilityFunctions::push_error("LiveKitLocalParticipant::set_track_subscription_permissions: not bound");
+        return;
+    }
+
+    std::vector<livekit::ParticipantTrackPermission> permissions;
+    permissions.reserve(allowed_identities.size());
+    for (const String &identity : allowed_identities) {
+        livekit::ParticipantTrackPermission permission;
+        permission.participant_identity = std::string(identity.utf8().get_data());
+        permission.allow_all = true;
+        permissions.push_back(std::move(permission));
+    }
+    call_sdk("LiveKitLocalParticipant::set_track_subscription_permissions",
+            [&] { lp->setTrackSubscriptionPermissions(allow_all_participants, permissions); });
 }
 
 Dictionary LiveKitLocalParticipant::get_track_publications() const {

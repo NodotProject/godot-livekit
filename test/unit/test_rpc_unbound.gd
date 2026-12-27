@@ -23,6 +23,12 @@ func test_unregister_rpc_method_unbound():
 	assert_push_error("not bound")
 
 
+func test_set_track_subscription_permissions_unbound():
+	var lp := LiveKitLocalParticipant.new()
+	lp.set_track_subscription_permissions(false, ["someone"])
+	assert_push_error("not bound")
+
+
 func test_publish_track_unbound():
 	var lp := LiveKitLocalParticipant.new()
 	var track := LiveKitTrack.new()

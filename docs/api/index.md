@@ -88,6 +88,7 @@ Represents the local user. Handles publishing tracks, data, and RPC.
 *   `set_metadata(metadata: String)`: Sets the local participant's metadata.
 *   `set_name(name: String)`: Sets the local participant's display name.
 *   `set_attributes(attributes: Dictionary)`: Sets the local participant's attributes.
+*   `set_track_subscription_permissions(allow_all_participants: bool, allowed_identities: PackedStringArray = [])`: Chooses who may subscribe to the local participant's tracks: everyone (the default), or only participants with the given identities. The server enforces it, also for tracks that are already subscribed to. Each call replaces the previous permissions.
 *   `get_track_publications() -> Dictionary`: Returns published track publications.
 *   `publish_track(track: LiveKitTrack, options: Dictionary) -> LiveKitLocalTrackPublication`: Publishes a local track to the room.
 *   `unpublish_track(track_sid: String)`: Unpublishes a track by its SID (`LiveKitTrackPublication.get_sid()`, or a key of `get_track_publications()`). A SID that is not one of this participant's publications is refused with an error, and nothing is unpublished.

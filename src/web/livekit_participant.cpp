@@ -102,6 +102,7 @@ void LiveKitLocalParticipant::_bind_methods() {
     ClassDB::bind_method(D_METHOD("set_metadata", "metadata"), &LiveKitLocalParticipant::set_metadata);
     ClassDB::bind_method(D_METHOD("set_name", "name"), &LiveKitLocalParticipant::set_name);
     ClassDB::bind_method(D_METHOD("set_attributes", "attributes"), &LiveKitLocalParticipant::set_attributes);
+    ClassDB::bind_method(D_METHOD("set_track_subscription_permissions", "allow_all_participants", "allowed_identities"), &LiveKitLocalParticipant::set_track_subscription_permissions, DEFVAL(PackedStringArray()));
     ClassDB::bind_method(D_METHOD("get_track_publications"), &LiveKitLocalParticipant::get_track_publications);
     ClassDB::bind_method(D_METHOD("publish_track", "track", "options"), &LiveKitLocalParticipant::publish_track, DEFVAL(Dictionary()));
     ClassDB::bind_method(D_METHOD("unpublish_track", "track_sid"), &LiveKitLocalParticipant::unpublish_track);
@@ -162,6 +163,14 @@ void LiveKitLocalParticipant::set_attributes(const Dictionary &attributes) {
         strings[String(keys[i])] = String(attributes[keys[i]]);
     }
     web_call("local_set_attributes", Array::make(room_js_id_, js_id_, strings));
+}
+
+void LiveKitLocalParticipant::set_track_subscription_permissions(bool allow_all_participants, const PackedStringArray &allowed_identities) {
+    if (!js_id_) {
+        UtilityFunctions::push_error("LiveKitLocalParticipant::set_track_subscription_permissions: not bound");
+        return;
+    }
+    web_call("local_set_track_subscription_permissions", Array::make(room_js_id_, js_id_, allow_all_participants, allowed_identities));
 }
 
 Dictionary LiveKitLocalParticipant::get_track_publications() const {

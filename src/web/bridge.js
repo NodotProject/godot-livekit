@@ -562,6 +562,11 @@
       localParticipantOf(id, participantId).setAttributes(attributes).catch(warn('set_attributes'));
     },
 
+    local_set_track_subscription_permissions(id, participantId, allowAll, identities) {
+      const permissions = identities.map((participantIdentity) => ({ participantIdentity, allowAll: true }));
+      localParticipantOf(id, participantId).setTrackSubscriptionPermissions(!!allowAll, permissions);
+    },
+
     local_publish_data(id, participantId, b64, reliable, destinations, topic) {
       const options = { reliable: !!reliable };
       if (destinations.length) {
