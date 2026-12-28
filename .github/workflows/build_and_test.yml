@@ -88,8 +88,8 @@ jobs:
           unzip Godot_v4.5-stable_linux.x86_64.zip
           mv Godot_v4.5-stable_linux.x86_64 godot
         elif [ "${{ matrix.platform }}" == "macos" ]; then
-          wget https://github.com/godotengine/godot/releases/download/4.5-stable/Godot_v4.5-stable_macos.universal.zip
-          unzip Godot_v4.5-stable_macos.universal.zip
+          wget https://github.com/godotengine/godot/releases/download/4.5.2-stable/Godot_v4.5.2-stable_macos.universal.zip
+          unzip Godot_v4.5.2-stable_macos.universal.zip
           xattr -cr Godot.app
           # The universal editor defaults to arm64 on Apple Silicon, even
           # when this job built only the x86_64 extension.
